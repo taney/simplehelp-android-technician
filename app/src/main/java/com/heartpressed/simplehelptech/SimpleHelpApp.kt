@@ -7,7 +7,10 @@ import com.heartpressed.simplehelptech.auth.PersistentCookieJar
 import com.heartpressed.simplehelptech.auth.SecureStore
 import com.heartpressed.simplehelptech.auth.SettingsRepository
 import com.heartpressed.simplehelptech.console.ConsoleClient
+import com.heartpressed.simplehelptech.console.IntegrationAPIClient
+import com.heartpressed.simplehelptech.session.SharedPreferencesBarStore
 import com.heartpressed.simplehelptech.toolbox.ToolboxClient
+import java.io.File
 
 class SimpleHelpApp : Application() {
     lateinit var store: SecureStore
@@ -24,6 +27,10 @@ class SimpleHelpApp : Application() {
         private set
     lateinit var toolbox: ToolboxClient
         private set
+    lateinit var integrationAPI: IntegrationAPIClient
+        private set
+    lateinit var barStore: SharedPreferencesBarStore
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -38,8 +45,14 @@ class SimpleHelpApp : Application() {
             cookieJar = cookieJar,
             persistence = persistence,
         )
-        console = ConsoleClient(auth)
+        console = ConsoleClient(
+            auth = auth,
+            cacheDirectory = File(filesDir, "MachineListCache"),
+            serverURLProvider = { settings.loadCredentials().serverURL },
+        )
         toolbox = ToolboxClient(auth)
+        integrationAPI = IntegrationAPIClient(auth) { settings.integrationAPIToken }
+        barStore = SharedPreferencesBarStore(this)
         cookieJar.restore()
     }
 }

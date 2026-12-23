@@ -65,11 +65,16 @@ class SettingsRepository(private val store: SecureStore) {
         get() = store.getBoolean(KEY_REMEMBER_MACHINE, true)
         set(value) = store.putBoolean(KEY_REMEMBER_MACHINE, value)
 
+    var integrationAPIToken: String
+        get() = store.get(KEY_INTEGRATION_TOKEN).orEmpty()
+        set(value) = store.put(KEY_INTEGRATION_TOKEN, value.trim())
+
     companion object {
         private const val KEY_SERVER = "settings.serverURL"
         private const val KEY_USERNAME = "settings.username"
         private const val KEY_PASSWORD = "settings.password"
         private const val KEY_BIOMETRIC = "settings.biometric"
         private const val KEY_REMEMBER_MACHINE = "settings.rememberMachinePassword"
+        private const val KEY_INTEGRATION_TOKEN = "settings.integrationAPIToken"
     }
 }

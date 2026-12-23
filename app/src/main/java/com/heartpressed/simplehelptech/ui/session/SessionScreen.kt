@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -44,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,10 +88,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.heartpressed.simplehelptech.console.ConsoleUiState
 import com.heartpressed.simplehelptech.protocol.JavaKeyMapper
 import com.heartpressed.simplehelptech.protocol.RemoteMachine
+import com.heartpressed.simplehelptech.protocol.RemoteRestart
 import com.heartpressed.simplehelptech.protocol.SHModifier
 import com.heartpressed.simplehelptech.protocol.SHMsg
 import com.heartpressed.simplehelptech.protocol.SplitLayout
+import com.heartpressed.simplehelptech.session.BarPreferenceStore
 import com.heartpressed.simplehelptech.session.SessionClient
+import com.heartpressed.simplehelptech.session.SessionToolbarItem
+import com.heartpressed.simplehelptech.session.SessionToolbarPreferences
+import com.heartpressed.simplehelptech.session.SessionToolbarStore
+import com.heartpressed.simplehelptech.session.ShortcutBarPreferences
+import com.heartpressed.simplehelptech.session.ShortcutBarStore
+import com.heartpressed.simplehelptech.session.ShortcutItem
 import com.heartpressed.simplehelptech.toolbox.ToolboxClient
 import com.heartpressed.simplehelptech.session.SessionInputMode
 import com.heartpressed.simplehelptech.session.SessionLayoutMode
@@ -107,11 +117,20 @@ fun SessionScreen(
     username: String,
     onDisconnect: () -> Unit,
     onSwitchMachine: (RemoteMachine) -> Unit,
+    pendingRestart: Boolean = false,
+    onPendingRestartConsumed: () -> Boolean = { false },
+    barStore: BarPreferenceStore,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showClipboard by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var showTopCustomize by remember { mutableStateOf(false) }
+    var showBottomCustomize by remember { mutableStateOf(false) }
+    var confirmRestart by remember { mutableStateOf(false) }
+    var toolbarPrefs by remember { mutableStateOf(SessionToolbarStore.load(barStore)) }
+    var shortcutPrefs by remember { mutableStateOf(ShortcutBarStore.load(barStore)) }
+    var latched by remember { mutableStateOf(setOf<ShortcutItem>()) }
     var machinePassword by remember { mutableStateOf(state.rememberedMachinePassword) }
     var rememberPassword by remember { mutableStateOf(true) }
     var monitorMenu by remember { mutableStateOf(false) }
@@ -129,6 +148,11 @@ fun SessionScreen(
     LaunchedEffect(Unit) {
         delay(3500)
         session.setToolbarVisible(false)
+    }
+    LaunchedEffect(pendingRestart, state.status) {
+        if (pendingRestart && state.status == "Connected" && onPendingRestartConsumed()) {
+            session.rebootRemoteMachine()
+        }
     }
 
     Box(
@@ -183,12 +207,13 @@ fun SessionScreen(
             if (state.toolbarVisible) {
                 ToolbarPill(
                     session = session,
+                    preferences = toolbarPrefs,
                     onClipboard = { showClipboard = true },
                     onMenu = { showMenu = true },
-                    onDisconnect = {
-                        session.endSession()
-                    },
+                    onDisconnect = { session.endSession() },
                     onMonitors = { monitorMenu = true },
+                    onRestart = { confirmRestart = true },
+                    onCustomize = { showTopCustomize = true },
                     monitorCount = state.displays.size,
                 )
             } else {
@@ -255,6 +280,96 @@ fun SessionScreen(
             )
         }
 
+        if (!shortcutPrefs.collapsed && shortcutPrefs.visibleItems.isNotEmpty()) {
+            ShortcutBar(
+                preferences = shortcutPrefs,
+                latched = latched,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 8.dp),
+                onShortcut = { item ->
+                    if (item.isModifier) {
+                        latched = if (item in latched) latched - item else latched + item
+                    } else {
+                        session.sendShortcut(item, latched)
+                    }
+                },
+                onCustomize = { showBottomCustomize = true },
+            )
+        }
+
+        if (showTopCustomize) {
+            BarCustomizeDialog(
+                title = "Customize Top Toolbar",
+                hint = "Choose which controls appear on the top toolbar. This layout is saved separately from the bottom buttons.",
+                labels = toolbarPrefs.order.map { it.title },
+                visible = toolbarPrefs.order.map { it !in toolbarPrefs.hidden },
+                onToggle = { index ->
+                    toolbarPrefs = toolbarPrefs.toggleHidden(toolbarPrefs.order[index])
+                    SessionToolbarStore.save(toolbarPrefs, barStore)
+                },
+                onMove = { from, to ->
+                    toolbarPrefs = toolbarPrefs.move(from, to)
+                    SessionToolbarStore.save(toolbarPrefs, barStore)
+                },
+                onReset = {
+                    toolbarPrefs = SessionToolbarPreferences.default
+                    SessionToolbarStore.save(toolbarPrefs, barStore)
+                },
+                onDismiss = { showTopCustomize = false },
+            )
+        }
+        if (showBottomCustomize) {
+            BarCustomizeDialog(
+                title = "Customize Bottom Buttons",
+                hint = "Choose which shortcut buttons appear on the bottom bar. This layout is saved separately from the top toolbar.",
+                labels = shortcutPrefs.order.map { it.title },
+                visible = shortcutPrefs.order.map { it !in shortcutPrefs.hidden },
+                onToggle = { index ->
+                    shortcutPrefs = shortcutPrefs.toggleHidden(shortcutPrefs.order[index])
+                    ShortcutBarStore.save(shortcutPrefs, barStore)
+                },
+                onMove = { from, to ->
+                    shortcutPrefs = shortcutPrefs.move(from, to)
+                    ShortcutBarStore.save(shortcutPrefs, barStore)
+                },
+                onReset = {
+                    shortcutPrefs = ShortcutBarPreferences.default
+                    ShortcutBarStore.save(shortcutPrefs, barStore)
+                },
+                onDismiss = { showBottomCustomize = false },
+            )
+        }
+        if (confirmRestart) {
+            val name = state.machineTitle.ifBlank { session.launch.title }
+            AlertDialog(
+                onDismissRequest = { confirmRestart = false },
+                title = { Text("Restart $name?") },
+                text = {
+                    Column {
+                        Text(RemoteRestart.confirmationMessage(name))
+                        if (state.rebootStatus.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(state.rebootStatus)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmRestart = false
+                        session.rebootRemoteMachine()
+                    }) { Text("Restart Machine") }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = {
+                            confirmRestart = false
+                            session.sendTerminalRestartFallback()
+                        }) { Text("Restart via Terminal") }
+                        TextButton(onClick = { confirmRestart = false }) { Text("Cancel") }
+                    }
+                },
+            )
+        }
+
         if (showMenu) {
             SessionMenuSheet(
                 session = session,
@@ -310,40 +425,110 @@ private fun SplitDivider(vertical: Boolean, onDrag: (Float) -> Unit) {
 @Composable
 private fun ToolbarPill(
     session: SessionClient,
+    preferences: SessionToolbarPreferences,
     onClipboard: () -> Unit,
     onMenu: () -> Unit,
     onDisconnect: () -> Unit,
     onMonitors: () -> Unit,
+    onRestart: () -> Unit,
+    onCustomize: () -> Unit,
     monitorCount: Int,
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     Row(
         modifier = Modifier
+            .height(52.dp)
             .background(Color(0xF2141820), RoundedCornerShape(28.dp))
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        PillChip(if (state.inputMode == SessionInputMode.TRACKPAD) "Trackpad" else "Direct") {
-            session.setInputMode(if (state.inputMode == SessionInputMode.TRACKPAD) SessionInputMode.DIRECT else SessionInputMode.TRACKPAD)
+        preferences.visibleItems.forEach { item ->
+            when (item) {
+                SessionToolbarItem.INPUT_MODE -> PillChip(if (state.inputMode == SessionInputMode.TRACKPAD) "Trackpad" else "Direct") {
+                    session.setInputMode(if (state.inputMode == SessionInputMode.TRACKPAD) SessionInputMode.DIRECT else SessionInputMode.TRACKPAD)
+                }
+                SessionToolbarItem.KEYBOARD -> PillChip("Keyboard") { session.setKeyboardVisible(!state.keyboardVisible) }
+                SessionToolbarItem.CAD -> PillChip("CAD") { session.sendCAD() }
+                SessionToolbarItem.FIT -> PillChip(if (state.zoomMode == ZoomMode.FIT) "Fit" else "1:1") {
+                    session.setZoomMode(if (state.zoomMode == ZoomMode.FIT) ZoomMode.ONE_TO_ONE else ZoomMode.FIT)
+                }
+                SessionToolbarItem.DESKTOP -> PillChip("Desktop") { session.showDesktop() }
+                SessionToolbarItem.TERMINAL -> PillChip("Terminal") { session.openTerminal() }
+                SessionToolbarItem.SPLIT -> PillChip("Split") { session.openSplitTerminal() }
+                SessionToolbarItem.MONITORS -> if (monitorCount > 1) PillChip("Monitors", onMonitors)
+                SessionToolbarItem.CLIPBOARD -> PillChip("Clipboard", onClipboard)
+                SessionToolbarItem.MENU -> PillChip("Menu", onMenu)
+                SessionToolbarItem.RESTART -> PillChip("Restart", onRestart)
+                SessionToolbarItem.DISCONNECT -> PillChip("Disconnect", onDisconnect)
+            }
         }
-        PillChip("Keyboard") { session.setKeyboardVisible(!state.keyboardVisible) }
-        PillChip("CAD") { session.sendCAD() }
-        PillChip(if (state.zoomMode == ZoomMode.FIT) "Fit" else "1:1") {
-            session.setZoomMode(if (state.zoomMode == ZoomMode.FIT) ZoomMode.ONE_TO_ONE else ZoomMode.FIT)
-        }
-        PillChip("Desktop") { session.showDesktop() }
-        PillChip("Terminal") { session.openTerminal() }
-        PillChip("Split") { session.openSplitTerminal() }
-        if (monitorCount > 1) PillChip("Monitors", onMonitors)
-        PillChip("Clipboard", onClipboard)
-        PillChip("Menu", onMenu)
-        PillChip("Disconnect", onDisconnect)
+        PillChip("Customize", onCustomize)
         IconButton(onClick = { session.setToolbarVisible(false) }, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.Close, contentDescription = "Hide toolbar", tint = Color.White)
         }
     }
+}
+
+@Composable
+private fun ShortcutBar(
+    preferences: ShortcutBarPreferences,
+    latched: Set<ShortcutItem>,
+    modifier: Modifier,
+    onShortcut: (ShortcutItem) -> Unit,
+    onCustomize: () -> Unit,
+) {
+    Row(
+        modifier = modifier
+            .height(48.dp)
+            .background(Color(0xF2141820), RoundedCornerShape(24.dp))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        preferences.visibleItems.forEach { item ->
+            FilterChip(
+                selected = item in latched,
+                onClick = { onShortcut(item) },
+                label = { Text(item.title, maxLines = 1, color = Color.White) },
+            )
+        }
+        FilterChip(selected = false, onClick = onCustomize, label = { Text("Customize", maxLines = 1, color = Color.White) })
+    }
+}
+
+@Composable
+private fun BarCustomizeDialog(
+    title: String,
+    hint: String,
+    labels: List<String>,
+    visible: List<Boolean>,
+    onToggle: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(hint, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                labels.forEachIndexed { index, label ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(label, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = { if (index > 0) onMove(index, index - 1) }, enabled = index > 0) { Text("Up") }
+                        TextButton(onClick = { if (index < labels.lastIndex) onMove(index, index + 2) }, enabled = index < labels.lastIndex) { Text("Down") }
+                        Switch(checked = visible.getOrElse(index) { true }, onCheckedChange = { onToggle(index) })
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { TextButton(onClick = onReset) { Text("Reset") } },
+    )
 }
 
 @Composable

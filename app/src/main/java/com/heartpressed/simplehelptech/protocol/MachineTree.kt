@@ -8,8 +8,44 @@ data class RemoteMachine(
     val os: String = "",
     val consoleUser: String = "",
     val groups: List<String> = emptyList(),
+    val hostname: String = "",
+    val wanIP: String = "",
+    val lanIPs: List<String> = emptyList(),
+    val disks: List<DiskVolume> = emptyList(),
 ) {
     val inSession: Boolean get() = sessionCount > 0
+
+    val displayName: String
+        get() = name.ifBlank { hostname.ifBlank { machineID } }
+
+    val groupPath: String
+        get() = if (groups.isEmpty()) "Ungrouped" else groups.joinToString(" / ")
+
+    val lanIPDisplay: String
+        get() = lanIPs.joinToString(", ")
+
+    fun toCacheMap(): Map<String, Any?> = linkedMapOf(
+        "machineID" to machineID,
+        "name" to name,
+        "online" to online,
+        "sessionCount" to sessionCount,
+        "os" to os,
+        "consoleUser" to consoleUser,
+        "groups" to groups,
+        "hostname" to hostname,
+        "wanIP" to wanIP,
+        "lanIPs" to lanIPs,
+        "ipAddresses" to lanIPs,
+        "disks" to disks.map { volume ->
+            linkedMapOf(
+                "name" to volume.name,
+                "totalBytes" to volume.totalBytes,
+                "usedBytes" to volume.usedBytes,
+                "freeBytes" to volume.freeBytes,
+                "usedPercentage" to volume.usedPercent,
+            )
+        },
+    )
 
     companion object {
         fun parse(value: JsonValue): RemoteMachine? {
@@ -23,6 +59,10 @@ data class RemoteMachine(
                 os = value["os"].string ?: "",
                 consoleUser = value["consoleUser"].string ?: "",
                 groups = groups,
+                hostname = value["hostname"].string ?: "",
+                wanIP = value["wanIP"].string ?: value["wan"].string ?: "",
+                lanIPs = MachineNetworkInfo.lanIPs(from = value),
+                disks = MachineDiskInfo.volumes(from = value),
             )
         }
     }
@@ -66,9 +106,12 @@ object MachineTree {
             if (needle.isEmpty()) return@filter true
             val haystack = buildString {
                 append(machine.name).append(' ')
+                append(machine.hostname).append(' ')
                 append(machine.os).append(' ')
                 append(machine.consoleUser).append(' ')
                 append(machine.machineID).append(' ')
+                append(machine.wanIP).append(' ')
+                append(machine.lanIPDisplay).append(' ')
                 append(groupPath(machine).joinToString(" / "))
             }.lowercase()
             haystack.contains(needle)

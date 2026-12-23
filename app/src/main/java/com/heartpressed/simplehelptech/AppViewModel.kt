@@ -8,6 +8,9 @@ import com.heartpressed.simplehelptech.auth.AuthStatus
 import com.heartpressed.simplehelptech.auth.CookiePersistence
 import com.heartpressed.simplehelptech.auth.LoginResult
 import com.heartpressed.simplehelptech.auth.MFAChallenge
+import com.heartpressed.simplehelptech.protocol.DiskVolume
+import com.heartpressed.simplehelptech.protocol.MachineNetworkInfo
+import com.heartpressed.simplehelptech.protocol.RemoteMachine
 import com.heartpressed.simplehelptech.protocol.SHAuthStatus
 import com.heartpressed.simplehelptech.protocol.SHMFAType
 import com.heartpressed.simplehelptech.session.SessionClient
@@ -17,7 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-enum class AppRoute { SPLASH, BIOMETRIC, LOGIN, MFA, PASSWORD_RESET, CONSOLE, SESSION }
+enum class AppRoute { SPLASH, BIOMETRIC, LOGIN, MFA, PASSWORD_RESET, CONSOLE, DEVICE_INFO, SETTINGS, SESSION }
 
 data class AppUiState(
     val route: AppRoute = AppRoute.SPLASH,
@@ -31,12 +34,17 @@ data class AppUiState(
     val mfaChallenge: MFAChallenge? = null,
     val minimumPasswordLength: Int = 1,
     val sessionLaunch: SessionLaunch? = null,
+    val selectedMachineID: String? = null,
+    val integrationAPIToken: String = "",
+    val pendingRestart: Boolean = false,
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as SimpleHelpApp
     val console = app.console
     val toolbox = app.toolbox
+    val integrationAPI = app.integrationAPI
+    val barStore = app.barStore
     var session: SessionClient? = null
         private set
 
@@ -51,6 +59,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 username = creds.username,
                 password = creds.password,
                 biometricEnabled = app.settings.biometricEnabled,
+                integrationAPIToken = app.settings.integrationAPIToken,
             )
         }
         viewModelScope.launch { bootstrap() }
@@ -63,6 +72,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setBiometricEnabled(enabled: Boolean) {
         app.settings.biometricEnabled = enabled
         _state.update { it.copy(biometricEnabled = enabled) }
+    }
+
+    fun setIntegrationAPIToken(token: String) {
+        app.settings.integrationAPIToken = token
+        _state.update { it.copy(integrationAPIToken = token) }
+    }
+
+    fun openSettings() {
+        _state.update { it.copy(route = AppRoute.SETTINGS) }
+    }
+
+    fun closeSettings() {
+        _state.update { it.copy(route = AppRoute.CONSOLE) }
+    }
+
+    fun openDeviceInfo(machine: RemoteMachine) {
+        _state.update { it.copy(route = AppRoute.DEVICE_INFO, selectedMachineID = machine.machineID) }
+    }
+
+    fun closeDeviceInfo() {
+        _state.update { it.copy(route = AppRoute.CONSOLE, selectedMachineID = null) }
+    }
+
+    fun liveMachine(id: String): RemoteMachine? = console.liveMachine(id)
+
+    suspend fun fetchLANIPs(machine: RemoteMachine): List<String> {
+        val live = console.liveMachine(machine.machineID) ?: machine
+        val remote = integrationAPI.fetchLANIPs(machine.machineID)
+        return MachineNetworkInfo.merging(live.lanIPs, remote)
+    }
+
+    suspend fun fetchDisks(machine: RemoteMachine): List<DiskVolume> {
+        val live = console.liveMachine(machine.machineID) ?: machine
+        return com.heartpressed.simplehelptech.protocol.MachineDiskInfo.merging(
+            live.disks,
+            integrationAPI.fetchDisks(machine.machineID),
+        )
+    }
+
+    fun restartFromDeviceInfo(machine: RemoteMachine) {
+        openSession(machine.machineID, machine.displayName, machine.os, pendingRestart = true)
+    }
+
+    fun consumePendingRestart(): Boolean {
+        val pending = _state.value.pendingRestart
+        if (pending) _state.update { it.copy(pendingRestart = false) }
+        return pending
     }
 
     private suspend fun bootstrap() {
@@ -153,7 +209,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openSession(targetID: String, title: String, osHint: String) {
+    fun openSession(targetID: String, title: String, osHint: String, pendingRestart: Boolean = false) {
         val launch = SessionLaunch(targetID, title, osHint)
         session?.disconnect()
         val client = SessionClient(
@@ -167,7 +223,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!console.state.value.isReady) {
             console.connect()
         }
-        _state.update { it.copy(route = AppRoute.SESSION, sessionLaunch = launch) }
+        _state.update { it.copy(route = AppRoute.SESSION, sessionLaunch = launch, pendingRestart = pendingRestart) }
     }
 
     fun switchSession(targetID: String, title: String, osHint: String) {
@@ -178,7 +234,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         session?.endSession()
         session?.disconnect()
         session = null
-        _state.update { it.copy(route = AppRoute.CONSOLE, sessionLaunch = null) }
+        _state.update { it.copy(route = AppRoute.CONSOLE, sessionLaunch = null, pendingRestart = false) }
         console.connect()
     }
 

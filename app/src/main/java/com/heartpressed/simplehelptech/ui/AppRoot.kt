@@ -45,6 +45,8 @@ import androidx.core.content.ContextCompat
 import com.heartpressed.simplehelptech.AppRoute
 import com.heartpressed.simplehelptech.AppViewModel
 import com.heartpressed.simplehelptech.R
+import com.heartpressed.simplehelptech.BuildConfig
+import com.heartpressed.simplehelptech.ui.machines.DeviceInfoScreen
 import com.heartpressed.simplehelptech.ui.machines.MachineBrowserScreen
 import com.heartpressed.simplehelptech.ui.session.SessionScreen
 import com.heartpressed.simplehelptech.ui.theme.Bg
@@ -63,6 +65,11 @@ fun AppRoot(viewModel: AppViewModel, activity: FragmentActivity) {
         AppRoute.MFA -> MFAScreen(viewModel)
         AppRoute.PASSWORD_RESET -> PasswordResetScreen(viewModel)
         AppRoute.CONSOLE -> MachineBrowserScreen(viewModel)
+        AppRoute.DEVICE_INFO -> {
+            val machineID = state.selectedMachineID
+            if (machineID != null) DeviceInfoScreen(viewModel, machineID) else MachineBrowserScreen(viewModel)
+        }
+        AppRoute.SETTINGS -> SettingsScreen(viewModel)
         AppRoute.SESSION -> {
             val session = viewModel.session
             if (session != null) {
@@ -76,6 +83,9 @@ fun AppRoot(viewModel: AppViewModel, activity: FragmentActivity) {
                     onSwitchMachine = { machine ->
                         viewModel.switchSession(machine.machineID, machine.name, machine.os)
                     },
+                    pendingRestart = state.pendingRestart,
+                    onPendingRestartConsumed = { viewModel.consumePendingRestart() },
+                    barStore = viewModel.barStore,
                 )
             } else {
                 MachineBrowserScreen(viewModel)
@@ -174,6 +184,11 @@ fun LoginScreen(viewModel: AppViewModel) {
             Image(painterResource(R.drawable.hpit_logo), contentDescription = "Heart Pressed IT", modifier = Modifier.size(120.dp))
             Text("SimpleHelp Technician", fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Text("Sign in to your SimpleHelp server", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Version ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
             OutlinedTextField(value = state.serverURL, onValueChange = viewModel::updateServer, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = state.username, onValueChange = viewModel::updateUsername, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(

@@ -80,6 +80,14 @@ class JsonValue(val element: JsonElement) {
             return primitive.contentOrNull?.toIntOrNull()
         }
 
+    val long: Long?
+        get() {
+            val primitive = element as? JsonPrimitive ?: return null
+            primitive.longOrNull?.let { return it }
+            primitive.doubleOrNull?.let { return it.toLong() }
+            return primitive.contentOrNull?.toLongOrNull()
+        }
+
     val bool: Boolean?
         get() {
             val primitive = element as? JsonPrimitive ?: return null

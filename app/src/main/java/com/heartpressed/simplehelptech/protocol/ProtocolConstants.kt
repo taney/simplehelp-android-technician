@@ -56,6 +56,7 @@ object SHMsg {
     const val asyncCommand = 524288
     const val requestElevationAndRun = 65558
     const val commandGetMachineInfo = -1061158878
+    const val commandReboot = -1061158879
     const val commandDoControlAltDelete = -1061158876
     const val error = -286392320
     const val errorElevationRequired = -421134336

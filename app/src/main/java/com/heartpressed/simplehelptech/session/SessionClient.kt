@@ -15,6 +15,8 @@ import com.heartpressed.simplehelptech.protocol.MouseMapping
 import com.heartpressed.simplehelptech.protocol.PlaneMultiplexer
 import com.heartpressed.simplehelptech.protocol.RemoteDisplay
 import com.heartpressed.simplehelptech.protocol.RemoteOSKind
+import com.heartpressed.simplehelptech.protocol.RemoteRestart
+import com.heartpressed.simplehelptech.protocol.SHModifier
 import com.heartpressed.simplehelptech.protocol.SHMsg
 import com.heartpressed.simplehelptech.protocol.SHPC
 import com.heartpressed.simplehelptech.protocol.SHPlane
@@ -65,6 +67,7 @@ data class SessionUiState(
     val terminalBytesReceived: Int = 0,
     val terminalRevision: Int = 0,
     val cadStatus: String = "",
+    val rebootStatus: String = "",
     val clipboardText: String = "",
     val isTerminated: Boolean = false,
     val connectionFailed: Boolean = false,
@@ -209,6 +212,94 @@ class SessionClient(
         text.codePoints().forEach { codePoint ->
             sendSession(0, JavaKeyMapper.unicodeKeyMessage(codePoint, pressed = true, modifier = modifier, andRelease = true))
         }
+    }
+
+    fun rebootRemoteMachine() {
+        _state.update { it.copy(rebootStatus = "Sending COMMAND_REBOOT…") }
+        scope.launch {
+            sendAsync(RemoteRestart.command()) { response ->
+                if (ElevationAndRun.isError(response) || response["type"].int == SHMsg.error) {
+                    _state.update {
+                        it.copy(rebootStatus = "The server did not acknowledge COMMAND_REBOOT. Use the Terminal restart fallback.")
+                    }
+                } else {
+                    _state.update { it.copy(rebootStatus = "Restart requested") }
+                }
+            }
+            delay(2000)
+            if (_state.value.rebootStatus == "Sending COMMAND_REBOOT…") {
+                _state.update {
+                    it.copy(rebootStatus = "No reboot acknowledgement from the WebTech bridge. Use the Terminal restart fallback.")
+                }
+            }
+        }
+    }
+
+    fun sendTerminalRestartFallback() {
+        openTerminal()
+        sendTerminal(RemoteRestart.terminalCommand(osKind))
+        _state.update { it.copy(rebootStatus = "Sent Terminal restart command") }
+    }
+
+    fun sendShortcut(item: ShortcutItem, latched: Set<ShortcutItem> = emptySet()) {
+        if (item == ShortcutItem.CAD) {
+            sendCAD()
+            return
+        }
+        val modifier = buildModifier(latched)
+        when (item) {
+            ShortcutItem.ESCAPE -> tap(JavaKeyMapper.escape, modifier)
+            ShortcutItem.TAB -> tap(JavaKeyMapper.tab, modifier)
+            ShortcutItem.WIN -> tap(osKind.superKeyCode, modifier)
+            ShortcutItem.CTRL -> tap(JavaKeyMapper.control, modifier)
+            ShortcutItem.ALT -> tap(JavaKeyMapper.alt, modifier)
+            ShortcutItem.ALT_TAB -> {
+                sendMappedKey(JavaKeyMapper.alt, pressed = true, modifier = SHModifier.alt)
+                tap(JavaKeyMapper.tab, SHModifier.alt)
+                sendMappedKey(JavaKeyMapper.alt, pressed = false, modifier = 0)
+            }
+            ShortcutItem.TASK_MANAGER -> {
+                sendMappedKey(JavaKeyMapper.control, pressed = true, modifier = SHModifier.ctrl)
+                sendMappedKey(JavaKeyMapper.shift, pressed = true, modifier = SHModifier.ctrl or SHModifier.shift)
+                tap(JavaKeyMapper.escape, SHModifier.ctrl or SHModifier.shift)
+                sendMappedKey(JavaKeyMapper.shift, pressed = false, modifier = SHModifier.ctrl)
+                sendMappedKey(JavaKeyMapper.control, pressed = false, modifier = 0)
+            }
+            ShortcutItem.WIN_R -> chord(osKind.superKeyCode, 'R')
+            ShortcutItem.WIN_X -> chord(osKind.superKeyCode, 'X')
+            ShortcutItem.COPY -> chordLetter('C', ShortcutChord.copyModifier(osKind))
+            ShortcutItem.PASTE -> chordLetter('V', ShortcutChord.copyModifier(osKind))
+            ShortcutItem.LEFT -> tap(JavaKeyMapper.left, modifier)
+            ShortcutItem.UP -> tap(JavaKeyMapper.up, modifier)
+            ShortcutItem.DOWN -> tap(JavaKeyMapper.down, modifier)
+            ShortcutItem.RIGHT -> tap(JavaKeyMapper.right, modifier)
+            else -> ShortcutItem.functionKey(item)?.let { tap(it, modifier) }
+        }
+    }
+
+    private fun tap(vk: Int, modifier: Int) {
+        sendMappedKey(vk, pressed = true, modifier = modifier)
+        sendMappedKey(vk, pressed = false, modifier = modifier)
+    }
+
+    private fun chord(superVk: Int, letter: Char) {
+        val modifier = if (osKind == RemoteOSKind.MAC) SHModifier.meta else SHModifier.meta
+        sendMappedKey(superVk, pressed = true, modifier = modifier)
+        chordLetter(letter, modifier)
+        sendMappedKey(superVk, pressed = false, modifier = 0)
+    }
+
+    private fun chordLetter(letter: Char, modifier: Int) {
+        val vk = ShortcutChord.letterVK(letter)
+        if (vk != 0) tap(vk, modifier)
+    }
+
+    private fun buildModifier(latched: Set<ShortcutItem>): Int {
+        var modifier = 0
+        if (ShortcutItem.CTRL in latched) modifier = modifier or SHModifier.ctrl
+        if (ShortcutItem.ALT in latched) modifier = modifier or SHModifier.alt
+        if (ShortcutItem.WIN in latched) modifier = modifier or SHModifier.meta
+        return modifier
     }
 
     fun sendCAD() {

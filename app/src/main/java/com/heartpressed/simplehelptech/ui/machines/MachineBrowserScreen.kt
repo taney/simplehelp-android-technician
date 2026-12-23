@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -23,9 +24,11 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -39,10 +42,13 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.heartpressed.simplehelptech.AppViewModel
+import com.heartpressed.simplehelptech.BuildConfig
 import com.heartpressed.simplehelptech.console.SupportCustomer
 import com.heartpressed.simplehelptech.console.SupportSessionInfo
 import com.heartpressed.simplehelptech.protocol.MachineFolder
@@ -66,8 +73,14 @@ import com.heartpressed.simplehelptech.ui.theme.Online
 fun MachineBrowserScreen(viewModel: AppViewModel) {
     val console by viewModel.console.state.collectAsStateWithLifecycle()
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
+    val listState = rememberLazyListState()
     val tree = remember(console.machines, console.query, console.onlineOnly) {
         MachineTree.build(console.machines, console.query, console.onlineOnly)
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            viewModel.console.setMachineListScrolling(scrolling)
+        }
     }
 
     Scaffold(
@@ -86,8 +99,11 @@ fun MachineBrowserScreen(viewModel: AppViewModel) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { viewModel.console.retry() }) {
+                    IconButton(onClick = { viewModel.console.refreshNow() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    }
+                    IconButton(onClick = viewModel::openSettings) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings")
                     }
                     IconButton(onClick = viewModel::logout) {
                         Icon(Icons.Default.Logout, contentDescription = "Logout")
@@ -134,27 +150,43 @@ fun MachineBrowserScreen(viewModel: AppViewModel) {
                         Text("Reconnecting…", color = MaterialTheme.colorScheme.tertiary, fontSize = 12.sp)
                     }
                 }
-                LazyColumn(
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                PullToRefreshBox(
+                    isRefreshing = console.isRefreshingMachines,
+                    onRefresh = { viewModel.console.refreshNow() },
+                    modifier = Modifier.weight(1f),
                 ) {
-                    items(tree.machines, key = { it.machineID }) { machine ->
-                        MachineRow(machine) {
-                            viewModel.openSession(machine.machineID, machine.name, machine.os)
-                        }
-                    }
-                    tree.children.forEach { folder ->
-                        item(key = "folder-${folder.path}") {
-                            FolderBlock(
-                                folder = folder,
-                                depth = 0,
-                                expanded = expanded,
-                                onToggle = { path -> expanded[path] = !(expanded[path] ?: true) },
-                                onOpen = { machine -> viewModel.openSession(machine.machineID, machine.name, machine.os) },
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(tree.machines, key = { it.machineID }) { machine ->
+                            MachineRow(
+                                machine = machine,
+                                onClick = { viewModel.openSession(machine.machineID, machine.name, machine.os) },
+                                onInfo = { viewModel.openDeviceInfo(machine) },
                             )
+                        }
+                        tree.children.forEach { folder ->
+                            item(key = "folder-${folder.path}") {
+                                FolderBlock(
+                                    folder = folder,
+                                    depth = 0,
+                                    expanded = expanded,
+                                    onToggle = { path -> expanded[path] = !(expanded[path] ?: true) },
+                                    onOpen = { machine -> viewModel.openSession(machine.machineID, machine.name, machine.os) },
+                                    onInfo = { machine -> viewModel.openDeviceInfo(machine) },
+                                )
+                            }
                         }
                     }
                 }
+                Text(
+                    "Version ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                )
             } else {
                 SupportPane(
                     customers = console.customers,
@@ -176,6 +208,7 @@ private fun FolderBlock(
     expanded: MutableMap<String, Boolean>,
     onToggle: (String) -> Unit,
     onOpen: (RemoteMachine) -> Unit,
+    onInfo: (RemoteMachine) -> Unit,
 ) {
     val isExpanded = expanded[folder.path] ?: true
     Column(Modifier.fillMaxWidth()) {
@@ -200,18 +233,18 @@ private fun FolderBlock(
             Spacer(Modifier.height(6.dp))
             folder.machines.forEach { machine ->
                 Box(Modifier.padding(start = ((depth + 1) * 12).dp, bottom = 6.dp)) {
-                    MachineRow(machine) { onOpen(machine) }
+                    MachineRow(machine, onClick = { onOpen(machine) }, onInfo = { onInfo(machine) })
                 }
             }
             folder.children.forEach { child ->
-                FolderBlock(child, depth + 1, expanded, onToggle, onOpen)
+                FolderBlock(child, depth + 1, expanded, onToggle, onOpen, onInfo)
             }
         }
     }
 }
 
 @Composable
-private fun MachineRow(machine: RemoteMachine, onClick: () -> Unit) {
+private fun MachineRow(machine: RemoteMachine, onClick: () -> Unit, onInfo: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -245,6 +278,9 @@ private fun MachineRow(machine: RemoteMachine, onClick: () -> Unit) {
             )
         }
         Text(if (machine.online) "Online" else "Offline", color = if (machine.online) Online else Offline, fontSize = 12.sp)
+        IconButton(onClick = onInfo) {
+            Icon(Icons.Default.Info, contentDescription = "Device Information")
+        }
     }
 }
 

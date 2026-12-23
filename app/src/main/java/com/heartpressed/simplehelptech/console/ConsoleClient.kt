@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.File
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -28,6 +29,8 @@ import kotlin.coroutines.suspendCoroutine
 
 class ConsoleClient(
     private val auth: AuthClient,
+    private val cacheDirectory: File,
+    private val serverURLProvider: () -> String,
 ) : WebTechSocketListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutex = Mutex()
@@ -35,25 +38,50 @@ class ConsoleClient(
     private var conv = 0
     private val pending = mutableMapOf<Int, Continuation<JsonValue>>()
     private var reconnectJob: Job? = null
+    private var flushJob: Job? = null
+    private var reloadJob: Job? = null
     private var userClosed = false
     private var reconnectAttempt = 0
+    private val store = MachineListStore()
 
     private val _state = MutableStateFlow(ConsoleUiState())
     val state: StateFlow<ConsoleUiState> = _state
+
+    init {
+        restoreCachedMachines()
+    }
 
     fun setQuery(query: String) = _state.update { it.copy(query = query) }
     fun setOnlineOnly(onlineOnly: Boolean) = _state.update { it.copy(onlineOnly = onlineOnly) }
     fun setTab(tab: Int) = _state.update { it.copy(selectedTab = tab) }
 
+    fun liveMachine(id: String): RemoteMachine? = store.liveMachine(id)
+
+    fun setMachineListScrolling(scrolling: Boolean) {
+        store.setScrolling(scrolling)
+        if (!scrolling && store.flushAfterScroll()) {
+            publishVisibleMachines()
+        }
+    }
+
+    fun refreshNow() {
+        scope.launch { reloadMachines(force = true) }
+    }
+
     fun connect() {
         userClosed = false
         reconnectJob?.cancel()
+        restoreCachedMachines()
         openSocket()
     }
 
     fun disconnect() {
         userClosed = true
         reconnectJob?.cancel()
+        flushJob?.cancel()
+        reloadJob?.cancel()
+        flushJob = null
+        reloadJob = null
         closeSocket(keepLists = false)
         _state.update {
             it.copy(isReady = false, isReconnecting = false, connectionDetail = "Disconnected")
@@ -81,25 +109,43 @@ class ConsoleClient(
         pending.clear()
         outstanding.values.forEach { it.resumeWithException(IllegalStateException("Console disconnected.")) }
         if (!keepLists) {
+            store.replaceAll(emptyList())
+            store.flushVisible(force = true)
             _state.update { it.copy(machines = emptyList(), customers = emptyList(), sessions = emptyList(), user = null) }
         }
     }
 
     suspend fun refreshAll() {
         if (!_state.value.isReady) return
-        reloadMachines()
+        reloadMachines(force = true)
         reloadQueue()
         reloadSessions()
     }
 
-    suspend fun reloadMachines() {
+    suspend fun reloadMachines(force: Boolean = true) {
         if (_state.value.user?.canViewMachineList == false) return
+        if (!force) {
+            scheduleFallbackReload()
+            return
+        }
+        _state.update { it.copy(isRefreshingMachines = true) }
         try {
             val payload = transact(mapOf("type" to SHMsg.getMachineList))
             val machines = payload["machines"].array.orEmpty().mapNotNull(RemoteMachine::parse)
-            _state.update { it.copy(machines = machines, connectionDetail = "Loaded ${machines.size} machines") }
+            store.replaceAll(machines)
+            store.noteFallbackReload()
+            store.flushVisible(force = true)
+            persistPublishedMachines()
+            _state.update {
+                it.copy(
+                    machines = store.published,
+                    connectionDetail = "Loaded ${store.liveCount} machines",
+                    isRefreshingMachines = false,
+                )
+            }
+            startFlushLoop()
         } catch (error: Exception) {
-            _state.update { it.copy(lastError = error.message) }
+            _state.update { it.copy(lastError = error.message, isRefreshingMachines = false) }
         }
     }
 
@@ -156,7 +202,7 @@ class ConsoleClient(
                     isReady = true,
                     isReconnecting = false,
                     lastError = null,
-                    connectionDetail = "Loading machines",
+                    connectionDetail = if (it.machines.isEmpty()) "Loading machines" else it.connectionDetail,
                 )
             }
             reconnectAttempt = 0
@@ -229,28 +275,80 @@ class ConsoleClient(
             -> {
                 val machine = RemoteMachine.parse(payload["machine"])
                 if (machine != null) {
-                    _state.update { current ->
-                        val next = current.machines.toMutableList()
-                        val index = next.indexOfFirst { it.machineID == machine.machineID }
-                        if (index >= 0) next[index] = machine else next.add(machine)
-                        current.copy(machines = next)
-                    }
+                    store.ingest(machine)
+                    startFlushLoop()
                 } else {
-                    scope.launch { reloadMachines() }
+                    scheduleFallbackReload()
                 }
             }
             SHPC.notifyMachineRemoved -> {
                 val machine = RemoteMachine.parse(payload["machine"])
                 if (machine != null) {
-                    _state.update { it.copy(machines = it.machines.filterNot { m -> m.machineID == machine.machineID }) }
+                    store.remove(machine.machineID)
+                    startFlushLoop()
                 }
             }
             SHPC.notifyMachineRemovedByID -> {
                 val machineID = payload["machine"].string
                 if (machineID != null) {
-                    _state.update { it.copy(machines = it.machines.filterNot { m -> m.machineID == machineID }) }
+                    store.remove(machineID)
+                    startFlushLoop()
                 }
             }
+        }
+    }
+
+    private fun restoreCachedMachines() {
+        val cached = MachineListCache.load(serverURLProvider(), cacheDirectory)
+        if (cached.isEmpty()) return
+        store.replaceAll(cached)
+        store.flushVisible(force = true)
+        _state.update {
+            it.copy(
+                machines = store.published,
+                connectionDetail = "Showing ${cached.size} cached machines",
+            )
+        }
+    }
+
+    private fun persistPublishedMachines() {
+        MachineListCache.save(store.liveMachines, serverURLProvider(), cacheDirectory)
+    }
+
+    private fun publishVisibleMachines() {
+        persistPublishedMachines()
+        _state.update { it.copy(machines = store.published) }
+    }
+
+    private fun startFlushLoop() {
+        if (flushJob?.isActive == true) return
+        flushJob = scope.launch {
+            while (true) {
+                delay(MachineListStore.FLUSH_INTERVAL_MS)
+                publishScheduledFlush()
+            }
+        }
+    }
+
+    private fun publishScheduledFlush() {
+        if (store.scrolling) {
+            store.flushVisible(force = false)
+            return
+        }
+        if (store.flushVisible(force = true)) {
+            publishVisibleMachines()
+        } else {
+            persistPublishedMachines()
+        }
+    }
+
+    private fun scheduleFallbackReload() {
+        if (reloadJob?.isActive == true) return
+        val delayMs = if (store.shouldReloadFromNotification()) 0L else MachineListStore.RELOAD_DEBOUNCE_MS
+        reloadJob = scope.launch {
+            if (delayMs > 0) delay(delayMs)
+            reloadJob = null
+            reloadMachines(force = true)
         }
     }
 }

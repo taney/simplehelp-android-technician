@@ -88,6 +88,7 @@ data class ConsoleUiState(
     val connectionDetail: String = "Disconnected",
     val isReady: Boolean = false,
     val isReconnecting: Boolean = false,
+    val isRefreshingMachines: Boolean = false,
     val lastError: String? = null,
     val query: String = "",
     val onlineOnly: Boolean = false,
