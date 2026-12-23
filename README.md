@@ -19,24 +19,31 @@ The app is a native Kotlin and Jetpack Compose client. It talks to SimpleHelp ov
 
 ## Install
 
+Download **`SimpleHelpTech-v1.1.0-b2-debug.apk`** from the [latest GitHub Release](https://github.com/taney/simplehelp-android-technician/releases/latest) (all builds: [Releases](https://github.com/taney/simplehelp-android-technician/releases)). The APK is attached directly, so there is nothing to unzip.
+
+Copy the APK onto the Android device and open it from Files, allowing installs from that source if Android asks. Or, with USB debugging enabled:
+
+```bash
+adb install -r SimpleHelpTech-v1.1.0-b2-debug.apk
+```
+
+Open the app, enter the SimpleHelp server URL and technician credentials, then sign in. An optional Integration API token in Settings fills in LAN adapters and disk volumes when the machine list does not already include them.
+
+### Build from source
+
 Requirements to build: JDK 17 and Android SDK 35.
 
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Release builds publish the same package as `SimpleHelpTech-v1.1.0-debug.apk`.
-
-To install a built APK on a device with USB debugging:
-
-```bash
-adb install -r SimpleHelpTech-v1.1.0-debug.apk
-```
-
-You can also copy the APK onto the device and open it from Files, allowing installs from that source if Android asks.
-
-Open the app, enter the SimpleHelp server URL and technician credentials, then sign in. An optional Integration API token in Settings fills in LAN adapters and disk volumes when the machine list does not already include them.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions builds the same package and uploads it as `SimpleHelpTech-v1.1.0-b2-debug.apk`.
 
 ## Protocol
 
 See `docs/simplehelp-webtech-protocol.md` for WebTech framing, cookies, TOTP, CAD, and terminal behaviour.
+
+## Changelog
+
+- **v1.1.0 (build 2)** — Feature parity with SimpleHelp iOS v2.1.3: Device Information LAN/WAN IPs, disk size and usage, Restart Remote Machine, separate top toolbar and bottom button customization, and the stable silent machine list with scroll-pause and local cache.
+- **v1.0.0 (build 1)** — First native Android technician client: sign-in with TOTP and trusted devices, machine browser with nested groups, remote desktop, terminal, clipboard, split view, and toolbox.
