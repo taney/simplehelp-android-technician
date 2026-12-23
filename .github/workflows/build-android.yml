@@ -33,6 +33,9 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The runner's cmdline-tools no longer serve the legacy "tools" package that v3 installs by default.
+          packages: platform-tools
 
       - name: Install SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
