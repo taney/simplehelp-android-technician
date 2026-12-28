@@ -94,6 +94,8 @@ import com.heartpressed.simplehelptech.protocol.SHMsg
 import com.heartpressed.simplehelptech.protocol.SplitLayout
 import com.heartpressed.simplehelptech.session.BarPreferenceStore
 import com.heartpressed.simplehelptech.session.SessionClient
+import com.heartpressed.simplehelptech.session.SessionPerformance
+import com.heartpressed.simplehelptech.session.SessionStatBand
 import com.heartpressed.simplehelptech.session.SessionToolbarItem
 import com.heartpressed.simplehelptech.session.SessionToolbarPreferences
 import com.heartpressed.simplehelptech.session.SessionToolbarStore
@@ -228,6 +230,8 @@ fun SessionScreen(
                     Text("Show controls", color = Color.White, fontSize = 12.sp)
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            ConnectionStatsPill(state.performance)
             DropdownMenu(expanded = monitorMenu, onDismissRequest = { monitorMenu = false }) {
                 state.displays.forEachIndexed { index, display ->
                     DropdownMenuItem(
@@ -529,6 +533,40 @@ private fun BarCustomizeDialog(
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
         dismissButton = { TextButton(onClick = onReset) { Text("Reset") } },
     )
+}
+
+@Composable
+internal fun ConnectionStatsPill(performance: SessionPerformance) {
+    Row(
+        modifier = Modifier
+            .background(Color(0xF2141820), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            performance.latencyText,
+            color = colorForStatBand(performance.latencyBand),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        Text("·", color = Color(0xFFC5CEE0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            performance.frameRateText,
+            color = colorForStatBand(performance.frameRateBand),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+internal fun colorForStatBand(band: SessionStatBand): Color = when (band) {
+    SessionStatBand.GOOD -> Color(0xFF3DDC97)
+    SessionStatBand.FAIR -> Color(0xFFFFD166)
+    SessionStatBand.POOR -> Color(0xFFFF6B7A)
+    SessionStatBand.NEUTRAL -> Color(0xFFC5CEE0)
 }
 
 @Composable

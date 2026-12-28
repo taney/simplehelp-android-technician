@@ -56,7 +56,7 @@ fun SettingsScreen(viewModel: AppViewModel) {
             Text("Version ${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Medium)
             Text("Build ${BuildConfig.VERSION_CODE}", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                "Native technician client with iOS v2.1.3 feature parity for device information, remote restart, customizable session bars, and a stable live machine list.",
+                "Native technician client with a color-coded session latency and frame-rate pill, plus iOS v2.1.3 feature parity for device information, remote restart, customizable session bars, and a stable live machine list.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 13.sp,
             )

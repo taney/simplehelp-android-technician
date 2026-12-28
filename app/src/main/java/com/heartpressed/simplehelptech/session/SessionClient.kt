@@ -73,6 +73,7 @@ data class SessionUiState(
     val connectionFailed: Boolean = false,
     val keyboardVisible: Boolean = false,
     val toolbarVisible: Boolean = true,
+    val performance: SessionPerformance = SessionPerformance(),
 )
 
 class SessionClient(
@@ -93,6 +94,7 @@ class SessionClient(
     private var terminalStarted = false
     private var autoSubmittedMachinePassword = false
     private var superKeyLatched = false
+    private val performanceTracker = SessionPerformanceTracker()
 
     val framebuffer = Framebuffer()
     val terminal = ANSITerminal()
@@ -129,6 +131,7 @@ class SessionClient(
         asyncHandlers.clear()
         pending.clear()
         terminal.reset()
+        performanceTracker.reset()
         _state.update {
             it.copy(
                 status = "Connecting to ${launch.title}…",
@@ -137,6 +140,7 @@ class SessionClient(
                 layoutMode = SessionLayoutMode.DESKTOP,
                 cadStatus = "",
                 terminalBytesReceived = 0,
+                performance = SessionPerformance(),
             )
         }
         val next = WebTechSocket(auth, this)
@@ -183,12 +187,14 @@ class SessionClient(
 
     fun sendMouseMove(x: Int, y: Int) {
         val mapped = mappedMousePoint(x, y) ?: return
+        noteRemoteInput()
         _state.update { it.copy(cursorX = mapped.localX.toFloat(), cursorY = mapped.localY.toFloat()) }
         sendSession(0, SessionMessages.mouseMove(mapped.remoteX, mapped.remoteY))
     }
 
     fun sendMouseButton(down: Boolean, button: Int, native: Int, x: Int, y: Int) {
         val mapped = mappedMousePoint(x, y) ?: return
+        noteRemoteInput()
         _state.update {
             it.copy(
                 cursorX = mapped.localX.toFloat(),
@@ -201,14 +207,17 @@ class SessionClient(
 
     fun sendWheel(amount: Int) {
         if (amount == 0) return
+        noteRemoteInput()
         sendSession(0, SessionMessages.mouseWheel(amount))
     }
 
     fun sendMappedKey(vk: Int, pressed: Boolean, modifier: Int, andRelease: Boolean = false) {
+        noteRemoteInput()
         sendSession(0, JavaKeyMapper.mappedKeyMessage(vk, pressed, modifier, andRelease))
     }
 
     fun sendUnicode(text: String, modifier: Int = 0) {
+        noteRemoteInput()
         text.codePoints().forEach { codePoint ->
             sendSession(0, JavaKeyMapper.unicodeKeyMessage(codePoint, pressed = true, modifier = modifier, andRelease = true))
         }
@@ -303,6 +312,7 @@ class SessionClient(
     }
 
     fun sendCAD() {
+        noteRemoteInput()
         _state.update { it.copy(cadStatus = "Requesting Ctrl+Alt+Del…") }
         scope.launch {
             sendAsync(ElevationAndRun.step1Command()) { response ->
@@ -557,8 +567,14 @@ class SessionClient(
                     scope.launch { requestGrab() }
                 }
             }
-            SHMsg.screenPacketAsPNG -> drawJSONTile(payload)
-            SHMsg.screenPacketBatch -> payload["messages"].array.orEmpty().forEach { drawJSONTile(it) }
+            SHMsg.screenPacketAsPNG -> {
+                drawJSONTile(payload)
+                noteScreenFrame()
+            }
+            SHMsg.screenPacketBatch -> {
+                payload["messages"].array.orEmpty().forEach { drawJSONTile(it) }
+                noteScreenFrame()
+            }
         }
     }
 
@@ -568,6 +584,7 @@ class SessionClient(
             val display = selectedDisplay ?: return
             frame.tiles.forEach { framebuffer.draw(it, display) }
             publishFramebuffer()
+            noteScreenFrame()
         } catch (_: Exception) {
         }
     }
@@ -702,5 +719,15 @@ class SessionClient(
 
     private fun publishFramebuffer() {
         _state.update { it.copy(framebufferGeneration = framebuffer.generation) }
+    }
+
+    private fun noteRemoteInput() {
+        performanceTracker.noteInput()
+        _state.update { it.copy(performance = performanceTracker.snapshot()) }
+    }
+
+    private fun noteScreenFrame() {
+        val performance = performanceTracker.noteFrame()
+        _state.update { it.copy(performance = performance) }
     }
 }
